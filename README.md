@@ -139,6 +139,17 @@ LEVER_COMPANIES      = ["netflix", "reddit", "robinhood"]
 
 Arbeitnow, Remotive, and RemoteOK require no configuration — they pull all open roles automatically on every run.
 
+### Run it daily (macOS)
+
+```bash
+scripts/schedule.sh install    # runs daily at 7:00 AM via launchd; catches up after sleep
+scripts/schedule.sh status     # last exit code + latest log
+scripts/schedule.sh run-now    # trigger a run immediately
+scripts/schedule.sh uninstall
+```
+
+Logs go to `logs/`. Failed runs show a macOS notification. Claude auth uses your `ant auth login` sign-in; when that expires, the notification tells you to log in again.
+
 ---
 
 ## CLI Commands

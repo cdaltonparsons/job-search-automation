@@ -29,7 +29,7 @@
 1. [x] Fix Claude auth (switched to `ant auth login`, 2026-12-02)
 2. [ ] Run `python main.py` to score the 410 new jobs and get a digest
 3. [ ] Add 10–20 target companies to `GREENHOUSE_COMPANIES` / `LEVER_COMPANIES`. Only 8 of the first 294 jobs scored ≥ 6, so better sources should beat more volume
-4. [ ] Daily scheduling (APScheduler or cron) so the digest arrives without running anything
+4. [x] Daily scheduling via launchd, 7:00 AM, catches up after sleep (2026-12-02). See "Scheduling" below
 5. [ ] Salary filter
 6. [x] Location filter tightened (2026-12-02): Latin America rejected, whole-word matching (no more "india" in "Indiana" or "uk" in "Milwaukee"), "New England" no longer rejected for containing "england", and the `"Cumberland"` capitalization bug fixed
 
@@ -179,7 +179,7 @@ Every source gets normalized to this before hitting the DB:
 - [ ] Salary filter (where available)
 - [x] Email digest via Gmail SMTP (`digest.py`)
 - [x] **Claude narrative digest** — short editorial summary of the day's best matches
-- [ ] **Scheduling** — run the pipeline daily without manual intervention (APScheduler or cron)
+- [x] **Scheduling** — macOS launchd runs the pipeline daily (`scripts/schedule.sh`). Chosen over APScheduler (needs a process left running) and cron (skips runs while the laptop sleeps)
 
 > **You'll learn:** Scheduling, email delivery via SMTP, and how to prompt Claude for a specific tone, length, and structure.
 
@@ -202,6 +202,23 @@ Every source gets normalized to this before hitting the DB:
 ### Phase 6 — Dashboard ✅ (MVP)
 - [x] FastAPI endpoint serving job data as JSON (`api/app.py`)
 - [x] Angular frontend to browse, filter, and mark jobs as seen / applied (`dashboard/`)
+
+---
+
+## Scheduling (added 2026-12-02)
+
+The pipeline runs **daily at 7:00 AM** via a macOS launchd agent. If the Mac is asleep then, it runs when the Mac wakes. If the Mac is fully shut down, that day's run is skipped.
+
+```bash
+scripts/schedule.sh status      # loaded? last exit code + tail of latest log
+scripts/schedule.sh run-now     # trigger a run immediately, exactly as launchd would
+scripts/schedule.sh install     # (re)install. Edit RUN_HOUR / RUN_MINUTE in the script first to change the time
+scripts/schedule.sh uninstall   # stop scheduling
+```
+
+- Each run logs to `logs/YYYY-MM-DD_HHMM.log` (git-ignored, deleted after 30 days).
+- A failed run shows a macOS notification.
+- **When the Claude sign-in expires** (it hard-expires eventually), the run stops right away and the notification says to run `ant auth login`.
 
 ---
 

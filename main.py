@@ -1,3 +1,5 @@
+import anthropic
+
 from db.database import get_connection, init_db, insert_job, update_job_score
 from normalizer import normalize
 from scrappers.rss import fetch_rss_feed
@@ -143,6 +145,10 @@ def run_pipeline():
             score = score_job(row["title"], row["description"] or "")
             update_job_score(conn, row["id"], score)
             print(f"  [{score:>2}/10] {row['title']}")
+        except anthropic.AuthenticationError:
+            # Every remaining job would fail the same way, so stop now with a clear fix.
+            # scripts/run_daily.sh looks for "ant auth login" in the log to pick its notification.
+            raise SystemExit("Claude authentication failed. Run `ant auth login`, then re-run.")
         except Exception as e:
             print(f"  Error scoring '{row['title']}': {e}")
 

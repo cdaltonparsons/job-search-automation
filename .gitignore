@@ -35,3 +35,6 @@ playwright/.auth/
 node_modules/
 dist/
 .angular/
+
+# Pipeline run logs (scripts/run_daily.sh)
+logs/
