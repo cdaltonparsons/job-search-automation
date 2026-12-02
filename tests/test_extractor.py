@@ -1,4 +1,7 @@
 from unittest.mock import patch, Mock
+
+import pytest
+
 from ai.extractor import extract_job_from_html
 
 SAMPLE_HTML = """
@@ -26,8 +29,7 @@ EXTRACTED = {
 
 def _mock_response(data: dict) -> Mock:
     import json
-    block = Mock()
-    block.text = json.dumps(data)
+    block = Mock(type="text", text=json.dumps(data))
     response = Mock()
     response.content = [block]
     return response
@@ -49,6 +51,28 @@ def test_extract_injects_url_and_source():
 
     assert result["url"] == "https://acme.com/jobs/1"
     assert result["source"] == "playwright"
+
+
+def test_extract_requests_structured_json():
+    with patch("ai.extractor.client.messages.create", return_value=_mock_response(EXTRACTED)) as mock_create:
+        extract_job_from_html(SAMPLE_HTML)
+    fmt = mock_create.call_args.kwargs["output_config"]["format"]
+    assert fmt["type"] == "json_schema"
+
+
+def test_extract_rejects_non_job_page():
+    sign_in_wall = {**EXTRACTED, "is_job_listing": False}
+    with patch("ai.extractor.client.messages.create", return_value=_mock_response(sign_in_wall)):
+        with pytest.raises(ValueError, match="isn't a job listing"):
+            extract_job_from_html("<html>Sign in to LinkedIn</html>")
+
+
+def test_extract_error_shows_reply_when_not_json():
+    bad = Mock(type="text", text="I couldn't find a job here.")
+    response = Mock(content=[bad], stop_reason="end_turn")
+    with patch("ai.extractor.client.messages.create", return_value=response):
+        with pytest.raises(ValueError, match="couldn't find a job"):
+            extract_job_from_html(SAMPLE_HTML)
 
 
 def test_extract_truncates_large_html():

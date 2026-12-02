@@ -3,6 +3,8 @@ import re
 import time
 import anthropic
 
+from ai.common import FAST_MODEL, response_text
+
 client = anthropic.Anthropic()
 
 SYSTEM_PROMPT = """You are a job relevance scorer for a frontend/full-stack software engineer
@@ -17,23 +19,27 @@ with expertise in Angular and TypeScript. Score the job listing 0-10:
 Respond with ONLY valid JSON: {"score": <integer 0-10>}"""
 
 
+def _parse_score(raw: str) -> int:
+    """Pull {"score": N} out of Claude's reply, tolerating stray text around it."""
+    match = re.search(r'\{[^}]+\}', raw)
+    if not match:
+        raise ValueError(f"No JSON object in response: {raw!r}")
+    return int(json.loads(match.group())["score"])
+
+
 def score_job(title: str, description: str) -> int:
     """Score a single job listing's relevance on a 0-10 scale using Claude."""
     response = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model=FAST_MODEL,
         max_tokens=256,
+        thinking={"type": "disabled"},  # simple classification; thinking adds cost, not accuracy
         system=SYSTEM_PROMPT,
         messages=[{
             "role": "user",
             "content": f"Title: {title}\n\nDescription: {description[:2000]}"
         }]
     )
-    raw = response.content[0].text if response.content else ""
-    match = re.search(r'\{[^}]+\}', raw)
-    if not match:
-        raise ValueError(f"No JSON object in response: {raw!r}")
-    result = json.loads(match.group())
-    return result["score"]
+    return _parse_score(response_text(response.content))
 
 
 def batch_score_jobs(jobs: list[tuple[str, str, str]]) -> str:
@@ -46,8 +52,9 @@ def batch_score_jobs(jobs: list[tuple[str, str, str]]) -> str:
         {
             "custom_id": job_id,
             "params": {
-                "model": "claude-haiku-4-5-20251001",
+                "model": FAST_MODEL,
                 "max_tokens": 64,
+                "thinking": {"type": "disabled"},
                 "system": SYSTEM_PROMPT,
                 "messages": [{
                     "role": "user",
@@ -79,8 +86,7 @@ def collect_batch_scores(batch_id: str, poll_interval: int = 10) -> dict[str, in
     for result in client.messages.batches.results(batch_id):
         if result.result.type == "succeeded":
             try:
-                parsed = json.loads(result.result.message.content[0].text)
-                scores[result.custom_id] = parsed["score"]
-            except (json.JSONDecodeError, KeyError):
+                scores[result.custom_id] = _parse_score(response_text(result.result.message.content))
+            except (ValueError, KeyError):  # json.JSONDecodeError is a subclass of ValueError
                 pass
     return scores

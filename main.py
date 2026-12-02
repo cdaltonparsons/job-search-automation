@@ -23,13 +23,21 @@ USAJOBS_KEYWORDS = [
     "full stack typescript",
 ]
 
-INDEED_KEYWORDS = [
-    "angular developer",
-    "frontend engineer typescript",
+# Disabled 2026-12-02: Indeed now returns 403 "Blocked" to automated browsers.
+# Re-add keywords here only if that changes.
+INDEED_KEYWORDS: list[str] = [
+    # "angular developer",
+    # "frontend engineer typescript",
 ]
 
-LINKEDIN_KEYWORDS = [
-    "angular developer",
+# (keywords, location) pairs. Keep this list short: each search opens up to 5 job pages,
+# and LinkedIn rate-limits aggressively.
+# Target companies that block scrapers on their own careers site (e.g. Fidelity's Workday
+# is behind a Cloudflare check) can usually still be found here via "<company> <skill>".
+LINKEDIN_SEARCHES: list[tuple[str, str]] = [
+    ("angular developer", "Remote"),
+    ("Fidelity Investments angular", "Rhode Island"),
+    ("angular", "Rhode Island"),
 ]
 
 # ATS company slugs — find these in the URL of a company's job board:
@@ -75,12 +83,12 @@ def run_pipeline():
         except Exception as e:
             print(f"Indeed error ({keyword}): {e}")
 
-    for keyword in LINKEDIN_KEYWORDS:
+    for keyword, location in LINKEDIN_SEARCHES:
         try:
-            jobs = fetch_linkedin(keyword)
+            jobs = fetch_linkedin(keyword, location=location)
             raw_jobs.extend(jobs)
         except Exception as e:
-            print(f"LinkedIn error ({keyword}): {e}")
+            print(f"LinkedIn error ({keyword} / {location}): {e}")
 
     for company in GREENHOUSE_COMPANIES:
         try:
@@ -139,9 +147,14 @@ def run_pipeline():
             print(f"  Error scoring '{row['title']}': {e}")
 
     # Fetch all unseen, scored jobs and run the digest
-    new_jobs = conn.execute(
-        "SELECT * FROM jobs WHERE seen = 0 AND relevance_score IS NOT NULL ORDER BY relevance_score DESC"
-    ).fetchall()
+    # sqlite3.Row supports row["col"] but not .get(), so convert to plain dicts —
+    # filters.py and digest.py expect dicts (same pattern as api/app.py).
+    new_jobs = [
+        dict(row)
+        for row in conn.execute(
+            "SELECT * FROM jobs WHERE seen = 0 AND relevance_score IS NOT NULL ORDER BY relevance_score DESC"
+        ).fetchall()
+    ]
 
     filtered = filter_jobs(new_jobs, min_score=6, require_remote=False)
     print(f"{len(filtered)} jobs passed filters (of {len(new_jobs)} unseen).")

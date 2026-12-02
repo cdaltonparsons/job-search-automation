@@ -3,6 +3,8 @@ import sqlite3
 
 import anthropic
 
+from ai.common import FALLBACK_BETAS, FALLBACKS, SMART_MODEL, response_text
+
 client = anthropic.Anthropic()
 
 SEARCH_JOBS_TOOL = {
@@ -64,9 +66,12 @@ def run_job_search_agent(conn: sqlite3.Connection, user_query: str) -> str:
     messages = [{"role": "user", "content": user_query}]
 
     while True:
-        response = client.messages.create(
-            model="claude-opus-5",
-            max_tokens=1024,
+        response = client.beta.messages.create(
+            model=SMART_MODEL,
+            max_tokens=16000,  # leaves room for thinking + the final summary
+            output_config={"effort": "medium"},  # set explicitly; a DB lookup loop doesn't need more
+            betas=FALLBACK_BETAS,
+            fallbacks=FALLBACKS,
             system=(
                 "You are a job search assistant with access to a local database of job listings. "
                 "Use search_jobs to find roles, calling it multiple times with different keywords if needed. "
@@ -76,32 +81,34 @@ def run_job_search_agent(conn: sqlite3.Connection, user_query: str) -> str:
             messages=messages,
         )
 
-        if response.stop_reason == "end_turn":
-            for block in response.content:
-                if block.type == "text":
-                    return block.text
-            return ""
+        tool_calls = [block for block in response.content if block.type == "tool_use"]
 
-        # stop_reason == "tool_use": execute each tool call and loop
+        # No tool calls means Claude is finished — or stopped for another reason
+        # (max_tokens, refusal). Either way, don't loop again with an empty tool_result message.
+        if not tool_calls:
+            if response.stop_reason == "refusal":
+                return "Claude declined this request. Try rephrasing your question."
+            return response_text(response.content)
+
+        # Append the full content (thinking blocks included) so Claude keeps its reasoning.
         messages.append({"role": "assistant", "content": response.content})
         tool_results = []
 
-        for block in response.content:
-            if block.type == "tool_use":
-                args = block.input
-                results = _search_jobs(
-                    conn,
-                    keyword=args["keyword"],
-                    min_score=args.get("min_score", 5),
-                    remote_only=args.get("remote_only", False),
-                    limit=args.get("limit", 10),
-                )
-                tool_results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": json.dumps(results),
-                    }
-                )
+        for block in tool_calls:
+            args = block.input
+            results = _search_jobs(
+                conn,
+                keyword=args["keyword"],
+                min_score=args.get("min_score", 5),
+                remote_only=args.get("remote_only", False),
+                limit=args.get("limit", 10),
+            )
+            tool_results.append(
+                {
+                    "type": "tool_result",
+                    "tool_use_id": block.id,
+                    "content": json.dumps(results),
+                }
+            )
 
         messages.append({"role": "user", "content": tool_results})

@@ -6,6 +6,8 @@ from email.mime.text import MIMEText
 import anthropic
 from dotenv import load_dotenv
 
+from ai.common import FAST_MODEL, response_text
+
 load_dotenv()
 
 client = anthropic.Anthropic()
@@ -15,7 +17,7 @@ Given a list of today's top job matches, write a short editorial digest (3-5 sen
 - Lead with the most exciting role and why it stands out
 - Note any patterns (multiple companies hiring, remote-friendly clusters, common tech stacks, etc.)
 - End with one sentence of encouragement or a tactical tip
-Keep the tone warm, honest, and brief. No bullet points — flowing prose only."""
+Keep the tone warm, honest, and brief: 120 words at most. No bullet points — flowing prose only."""
 
 
 def build_narrative(jobs: list[dict]) -> str:
@@ -30,12 +32,18 @@ def build_narrative(jobs: list[dict]) -> str:
     prompt = "Today's top job matches:\n" + "\n".join(job_summaries)
 
     response = client.messages.create(
-        model="claude-haiku-4-5",
-        max_tokens=300,
+        model=FAST_MODEL,
+        # Headroom, not a length control: the prompt's word limit sets the length.
+        # At 300 the digest got cut off mid-word once there were 10 matches to cover.
+        max_tokens=1024,
+        thinking={"type": "disabled"},
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": prompt}],
     )
-    return response.content[0].text
+    text = response_text(response.content)
+    if response.stop_reason == "max_tokens":
+        text += " […]"  # make any future truncation visible instead of silent
+    return text
 
 
 def send_email(jobs: list[dict], narrative: str) -> None:

@@ -9,7 +9,10 @@ SEARCH_URL = "https://www.linkedin.com/jobs/search"
 def _collect_job_urls(page, keyword: str, location: str) -> list[str]:
     """Navigate to LinkedIn search results and return individual job page URLs."""
     search_url = f"{SEARCH_URL}?keywords={keyword.replace(' ', '%20')}&location={location.replace(' ', '%20')}"
-    page.goto(search_url, wait_until="networkidle", timeout=30000)
+    # "networkidle" never fires on LinkedIn (constant background requests), so wait for
+    # the HTML to load and then for the job cards themselves to render.
+    page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_selector("a.base-card__full-link", timeout=15000)
     time.sleep(3)
 
     anchors = page.query_selector_all("a.base-card__full-link")
@@ -43,11 +46,13 @@ def fetch_linkedin(keyword: str, location: str = "Remote", limit: int = 5) -> li
 
             for url in urls[:limit]:
                 try:
-                    page.goto(url, wait_until="networkidle", timeout=30000)
+                    page.goto(url, wait_until="domcontentloaded", timeout=30000)
                     delay = random.uniform(3, 6)  # randomized delay to avoid pattern detection
                     time.sleep(delay)
-                    html = page.content()
-                    job = extract_job_from_html(html, url=url)
+                    # Visible text only: ~5K chars vs ~340K of HTML, and the job
+                    # description isn't buried past the 10K-char cutoff behind scripts.
+                    text = page.inner_text("body")
+                    job = extract_job_from_html(text, url=url)
                     jobs.append(job)
                     print(f"  Extracted: {job.get('title', 'unknown')}")
                 except Exception as e:

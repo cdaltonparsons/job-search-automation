@@ -125,7 +125,10 @@ RSS_FEEDS = ["https://..."]  # Add RSS feed URLs here
 
 USAJOBS_KEYWORDS  = ["angular developer", "frontend engineer", "full stack typescript"]
 INDEED_KEYWORDS   = ["angular developer", "frontend engineer typescript"]
-LINKEDIN_KEYWORDS = ["angular developer"]   # Keep short — LinkedIn rate-limits aggressively
+LINKEDIN_SEARCHES = [                        # (keywords, location) pairs — keep short,
+    ("angular developer", "Remote"),         # LinkedIn rate-limits aggressively
+    ("Fidelity Investments angular", "Rhode Island"),
+]
 
 # ATS company slugs — find these in the URL of a company's job board:
 #   Greenhouse: boards.greenhouse.io/{slug}

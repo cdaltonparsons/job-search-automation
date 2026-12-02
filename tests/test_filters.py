@@ -97,6 +97,38 @@ def test_location_empty_passes_through():
     assert len(result) == 2
 
 
+def test_location_latin_america_rejected():
+    jobs = [
+        _job("1", "Latin America", 1),
+        _job("2", "LATAM", 1),
+        _job("3", "São Paulo, Brazil", 1),
+        _job("4", "Mexico City, Mexico", 1),
+        _job("5", "Remote - Colombia", 1),
+    ]
+    assert filter_jobs(jobs, min_score=0) == []
+
+
+def test_location_us_places_containing_foreign_words_pass():
+    # Each of these contains a non-US signal as a substring or word, but is in the US.
+    jobs = [
+        _job("1", "Indianapolis, Indiana", 1),  # "india"
+        _job("2", "Milwaukee, WI", 1),          # "uk"
+        _job("3", "Albuquerque, New Mexico", 1),  # "mexico"
+        _job("4", "Remote - New England", 1),   # "england"
+    ]
+    assert len(filter_jobs(jobs, min_score=0)) == 4
+
+
+def test_location_uk_abbreviations_still_rejected():
+    jobs = [_job("1", "Remote - UK", 1), _job("2", "Leeds, U.K.", 1)]
+    assert filter_jobs(jobs, min_score=0) == []
+
+
+def test_location_onsite_cumberland_passes():
+    jobs = [_job("1", "Cumberland, RI", 0)]
+    assert len(filter_jobs(jobs, min_score=0)) == 1
+
+
 def test_location_filter_disabled():
     jobs = [_job("1", "London, UK", 1), _job("2", "Berlin, Germany", 0)]
     result = filter_jobs(jobs, min_score=0, location_filter=False)

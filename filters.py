@@ -1,7 +1,9 @@
+import re
+
 _PROVIDENCE_METRO = {
     "providence", "cranston", "warwick", "pawtucket", "woonsocket",
     "north providence", "east providence", "central falls", "johnston",
-    "north smithfield", "smithfield", "lincoln", "Cumberland",
+    "north smithfield", "smithfield", "lincoln", "cumberland",  # all lowercase: matched against .lower()
     # MA border towns ~30mi
     "attleboro", "north attleborough", "taunton", "fall river", "new bedford",
     "mansfield", "norton", "seekonk", "rehoboth", "swansea",
@@ -30,7 +32,28 @@ _NON_US_SIGNALS = {
     "switzerland", "zurich",
     "austria", "vienna",
     "europe", "apac", "emea",
+    # Latin America — many "remote" roles are restricted to residents there
+    "latin america", "latam", "south america", "central america",
+    "brazil", "brasil", "são paulo", "sao paulo",
+    "argentina", "buenos aires",
+    "mexico", "méxico", "cdmx", "guadalajara", "monterrey",
+    "colombia", "bogota", "bogotá", "medellin", "medellín",
+    "chile", "santiago", "peru", "perú", "uruguay", "montevideo",
+    "costa rica", "ecuador", "venezuela", "guatemala", "bolivia", "paraguay",
 }
+
+# Match whole words only, so "india" doesn't hit "Indiana" and "uk" doesn't hit "Milwaukee".
+# (?<!\w) / (?!\w) work like \b but also handle signals ending in punctuation, like "u.k.".
+# Longest first, so "united kingdom" is tried before shorter overlapping signals.
+_NON_US_PATTERN = re.compile(
+    r"(?<!\w)(?:"
+    + "|".join(re.escape(s) for s in sorted(_NON_US_SIGNALS, key=len, reverse=True))
+    + r")(?!\w)"
+)
+
+# US place names that contain a non-US signal as a whole word. They're removed before
+# the non-US check — otherwise "Remote - New England" would be rejected for "england".
+_US_LOOKALIKES = ("new england", "new mexico", "new london")
 
 
 def _is_acceptable_location(job: dict) -> bool:
@@ -48,7 +71,10 @@ def _is_acceptable_location(job: dict) -> bool:
         return True
 
     # Check for non-US signals regardless of remote flag
-    if any(signal in location for signal in _NON_US_SIGNALS):
+    signal_text = location
+    for lookalike in _US_LOOKALIKES:
+        signal_text = signal_text.replace(lookalike, "")
+    if _NON_US_PATTERN.search(signal_text):
         return False
 
     if is_remote:

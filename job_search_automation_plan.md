@@ -1,6 +1,37 @@
 # Job Search Automation — Project Plan
 
-> Built with Claude (claude.ai). Migrate this file to VS Code and continue the session with Claude Code.
+> Started in claude.ai (June 2026), continued with Claude Code. `README.md` covers setup and how to run things; this file tracks **what's built, what's left, and what you learn along the way**.
+
+---
+
+## Current Status (updated 2026-12-02)
+
+**The whole pipeline is built end to end:** scrapers → normalizer → SQLite → Claude scoring → filters → Claude digest + email → FastAPI + Angular dashboard. Phases 0–2 and 5 are done. Phases 3, 4, and 6 are mostly done (see the open items in each).
+
+**Health check (2026-12-02 fresh scrape):**
+
+| Source | Status | Notes |
+|---|---|---|
+| Arbeitnow | ✅ Working | 300 fetched, 300 new |
+| RemoteOK | ✅ Working | 100 fetched, 100 new |
+| Remotive | ✅ Working | 16 fetched, 10 new |
+| USAJobs | ✅ Working | Few federal Angular roles (1 result), which is expected |
+| LinkedIn | 🟡 Search fixed | Was timing out on `networkidle`. Search returns 60 links again. Per-job extraction is untested until the API key is replaced |
+| Indeed | ❌ Disabled | Returns `403 Blocked` to automated browsers. Turned off in `main.py` |
+| Greenhouse / Lever | ⚪ Not configured | Code works, but `GREENHOUSE_COMPANIES` / `LEVER_COMPANIES` are empty |
+| RSS | ⚪ Not configured | `RSS_FEEDS` is empty |
+
+**Database:** 704 jobs (410 new from this scrape, waiting to be scored).
+
+**Auth:** the old API key expired 2026-09-24. The project now authenticates through the `ant` CLI sign-in (`ant auth login`), and the SDK picks that up automatically. **Don't put `ANTHROPIC_API_KEY` back in `.env`:** a set key overrides the sign-in.
+
+### Next Up
+1. [x] Fix Claude auth (switched to `ant auth login`, 2026-12-02)
+2. [ ] Run `python main.py` to score the 410 new jobs and get a digest
+3. [ ] Add 10–20 target companies to `GREENHOUSE_COMPANIES` / `LEVER_COMPANIES`. Only 8 of the first 294 jobs scored ≥ 6, so better sources should beat more volume
+4. [ ] Daily scheduling (APScheduler or cron) so the digest arrives without running anything
+5. [ ] Salary filter
+6. [x] Location filter tightened (2026-12-02): Latin America rejected, whole-word matching (no more "india" in "Indiana" or "uk" in "Milwaukee"), "New England" no longer rejected for containing "england", and the `"Cumberland"` capitalization bug fixed
 
 ---
 
@@ -10,18 +41,20 @@ Build a personal job search pipeline that automatically aggregates listings from
 
 ---
 
-## Recommended Stack
+## Stack
 
 | Layer | Tool | Why |
 |---|---|---|
-| Language | Python 3.11+ | Best ecosystem for scraping & automation |
-| Static scraping | `requests` + `BeautifulSoup` | Simple, fast, no overhead |
-| Dynamic scraping | `Playwright` | Handles JS-heavy sites (LinkedIn, Indeed) |
-| Data | `pandas` + `SQLite` | Lightweight, zero setup, easy to query |
-| Scheduling | `APScheduler` | Run scrapers on a cron-style timer |
-| Alerts | `smtplib` or Mailgun | Email digest of new listings |
+| Language | Python 3.10+ | Best ecosystem for scraping & automation |
+| HTTP APIs | `requests` | Simple, fast, no overhead |
+| Dynamic scraping | `Playwright` | Handles JS-heavy sites (LinkedIn) |
+| Data | `SQLite` | Lightweight, zero setup, easy to query |
+| Scheduling | `APScheduler` or cron | *Not built yet* |
+| Alerts | `smtplib` (Gmail) | Email digest of new listings |
 | Config | `python-dotenv` | Keep API keys out of code |
-| AI | `anthropic` | Claude API for relevance scoring, extraction, and more |
+| AI | `anthropic` | Claude API for scoring, extraction, digest, cover letters |
+| API | `FastAPI` | REST backend for the dashboard |
+| Frontend | Angular 17 | Dashboard to browse and track jobs |
 | Testing | `pytest` | Python's standard test framework |
 
 ---
@@ -32,38 +65,44 @@ Build a personal job search pipeline that automatically aggregates listings from
 [Data Sources]
       |
       v
-[Scrapers / API Clients]   <-- one module per source
+[Scrapers / API Clients]   <-- one module per source (scrappers/)
       |
       v
 [Normalizer]               <-- standard schema for all listings
       |
       v
-[SQLite Database]          <-- deduplication + storage
+[SQLite Database]          <-- INSERT OR IGNORE deduplication
       |
       v
-[Filter Engine]            <-- keyword, location, salary filters
+[Claude Scorer]            <-- 0–10 relevance score per job
       |
       v
-[Digest / Alert]           <-- daily email or CLI report
+[Filter Engine]            <-- score, keyword, location filters
+      |
+      v
+[Claude Digest + Email]    <-- narrative summary to your inbox
+      |
+      v
+[FastAPI + Angular]        <-- browse, filter, mark seen/applied
 ```
 
 ---
 
-## Data Sources (start here, expand later)
+## Data Sources
 
-### Free / No Auth
-- **Arbeitnow** — `https://www.arbeitnow.com/api/job-board-api` — remote/EU roles, no key needed
-- **RSS Feeds** — LinkedIn, Indeed, Greenhouse, Lever, and Workday all expose RSS per search query
+### Free / No Auth (JSON APIs)
+- **Arbeitnow** — remote/EU-heavy roles ✅
+- **Remotive** — remote-only roles ✅
+- **RemoteOK** — remote-only tech roles ✅
+- **Greenhouse / Lever** — per-company ATS feeds (needs company slugs) ✅ code, ⚪ config
+- **RSS feeds** — parser built, no feeds configured yet
 
 ### Free with Key
-- **USAJobs API** — `https://data.usajobs.gov/api/search` — well-documented, free registration required
+- **USAJobs API** — ✅ working
 
-### Direct Scraping (use Playwright)
-- Indeed
-- LinkedIn (be aware of ToS / rate limits — go slow)
-- Company career pages (Greenhouse, Lever, Workday ATS)
-
-> **Note on Claude API:** Pay-per-use, but at personal-project volume (hundreds of listings/day) the cost is negligible — typically under $1/month. No subscription required, just an API key.
+### Browser Scraping (Playwright)
+- **LinkedIn** — 🟡 works, use sparingly (ToS restricts scraping, rate-limits aggressively)
+- **Indeed** — ❌ blocks automated browsers (403)
 
 ---
 
@@ -78,14 +117,15 @@ Every source gets normalized to this before hitting the DB:
     "company": str,
     "location": str,
     "url": str,
-    "source": str,       # e.g. "indeed", "usajobs", "rss"
+    "source": str,       # e.g. "arbeitnow", "usajobs", "linkedin"
     "posted_date": str,  # ISO 8601
     "description": str,
     "salary": str,       # nullable
     "remote": bool,
     "seen": bool,        # have you viewed this listing?
     "applied": bool,
-    "notes": str         # nullable, for your own tracking
+    "notes": str,        # nullable, for your own tracking
+    "relevance_score": int  # 0–10, set by Claude after insert
 }
 ```
 
@@ -93,166 +133,134 @@ Every source gets normalized to this before hitting the DB:
 
 ## Build Order (Phased)
 
-### Phase 0 — Python Foundations
+### Phase 0 — Python Foundations ✅
 > **Coming from Angular/TypeScript?** This phase builds the mental bridges before you touch any scraping or AI code.
 
-- [x] Set up `pyproject.toml` + `venv` (think: `package.json` + `node_modules` — same idea, different tool)
+- [x] Set up `pyproject.toml` + `venv` (think: `package.json` + `node_modules`)
 - [x] Learn Python type hints and `dataclasses` (direct analogue to TypeScript interfaces)
 - [x] Set up `pytest` and write a first passing test
 
-> **You'll learn:** Python's data model, module system, and toolchain — and how to map your existing JS/TS mental models onto them.
-
 ---
 
-### Phase 1 — Foundation
+### Phase 1 — Foundation ✅
 - [x] Set up project structure and virtual environment
 - [x] Build SQLite schema and DB helper module
 - [x] Write normalizer function (raw dict → standard schema)
 - [x] Build deduplication logic (hash-based on title + company + url)
 
-> **You'll learn:** SQLite schema design, hash-based deduplication, Python `dataclasses` as typed structs, and writing isolated unit tests with `pytest`.
-
-**Tests to write:**
-- Unit test for the normalizer (given raw dict in, assert standard schema out)
-- Unit test for deduplication (same job twice → only one row)
+**Tests:** ✅ `test_normalizer.py`, ✅ `test_database.py`
 
 ---
 
-### Phase 2 — First Data Sources + First Claude Touch
-- [ ] RSS feed parser (start here — simplest wins)
-- [ ] USAJobs API client
-- [ ] **Claude relevance scoring** — send each listing's title + description to Claude, get back a 0–10 relevance score against your target role
+### Phase 2 — First Data Sources + First Claude Touch ✅
+- [x] RSS feed parser (`scrappers/rss.py`) — no feeds configured yet
+- [x] USAJobs API client (`scrappers/usajobs.py`)
+- [x] Bonus sources: Arbeitnow, Remotive, RemoteOK
+- [x] **Claude relevance scoring** (`ai/scorer.py`) — 0–10 score against your target role
 
-> **You'll learn:** HTTP clients in Python, JSON parsing, API authentication, and your first real Claude API call using structured JSON output.
-
-**Tests to write:**
-- Mock HTTP responses for both API clients (no real network calls in tests)
-- Fixture-based test for Claude scoring (fake API response, assert score is parsed correctly)
+**Tests:** ✅ mocked HTTP for every API client, ✅ `test_scorer.py` with fake Claude responses
 
 ---
 
-### Phase 3 — Dynamic Scraping + Claude Extraction
-- [ ] Playwright scraper for Indeed
-- [ ] Playwright scraper for LinkedIn (slow, respectful rate limits)
-- [ ] ATS career page scrapers (Greenhouse, Lever)
-- [ ] **Claude HTML extraction** — for pages where schema fields aren't cleanly available, pass raw HTML to Claude and ask it to return the standard schema as JSON
+### Phase 3 — Dynamic Scraping + Claude Extraction 🟡
+- [x] Playwright scraper for Indeed (`scrappers/indeed.py`) — ❌ now blocked by Indeed, disabled
+- [x] Playwright scraper for LinkedIn (`scrappers/linkedin.py`) — wait strategy fixed 2026-12-02
+- [x] ATS scrapers for Greenhouse and Lever (`scrappers/greenhouse.py`, `scrappers/lever.py`)
+- [x] **Claude HTML extraction** (`ai/extractor.py`) — raw page HTML → standard schema JSON
+- [ ] Add target companies to the Greenhouse / Lever lists in `main.py`
 
-> **You'll learn:** Browser automation with Playwright, async Python, ethical scraping practices, and using AI as a flexible data-extraction layer instead of brittle regex.
-
-**Tests to write:**
-- HTML parser test using a saved HTML snapshot (no live browser in CI)
+**Tests:** ✅ `test_extractor.py` (inline HTML sample), ✅ `test_greenhouse.py`, ✅ `test_lever.py`
 
 ---
 
-### Phase 4 — Filtering, Alerts & Claude Digest
-- [ ] Keyword filter (title, description)
-- [ ] Location / remote filter
+### Phase 4 — Filtering, Alerts & Claude Digest 🟡
+- [x] Keyword filter (title, description)
+- [x] Location / remote filter (Providence metro or US remote; non-US filtered out)
 - [ ] Salary filter (where available)
-- [ ] Daily email digest (new listings since last run)
-- [ ] **Claude narrative digest** — instead of a raw list, ask Claude to write a short editorial summary of the day's best matches
+- [x] Email digest via Gmail SMTP (`digest.py`)
+- [x] **Claude narrative digest** — short editorial summary of the day's best matches
+- [ ] **Scheduling** — run the pipeline daily without manual intervention (APScheduler or cron)
 
-> **You'll learn:** Scheduling with APScheduler, email delivery via SMTP, and how to prompt Claude for a specific tone, length, and structure in generated text.
+> **You'll learn:** Scheduling, email delivery via SMTP, and how to prompt Claude for a specific tone, length, and structure.
 
-**Tests to write:**
-- Test digest formatting logic (given N jobs, assert email body contains expected fields)
-
----
-
-### Phase 5 — AI Engineering Deep Dive
-- [ ] Resume ↔ job description gap analysis (Claude API)
-- [ ] Auto-generate tailored cover letter draft (Claude API)
-- [ ] **Tool use** — let Claude call a `search_jobs` tool to drive its own queries against your DB
-- [ ] **Streaming** — stream cover letter output token-by-token to the CLI as it's generated
-- [ ] **Prompt caching** — cache your resume across all JD comparisons and measure the cost reduction
-- [ ] **Batch API** — score 50 listings asynchronously in a single batch request
-
-> **You'll learn:** Each bullet is a distinct Claude API capability. Together they cover the full Anthropic SDK surface: completions, tool use, streaming, caching, and async batch processing.
+**Tests:** ✅ `test_filters.py`, ❌ digest formatting test (not written yet)
 
 ---
 
-### Phase 6 — Dashboard (Optional)
-> Leverage your Angular skills to build a UI on top of the pipeline you've built.
+### Phase 5 — AI Engineering Deep Dive ✅
+- [x] Resume ↔ job description gap analysis (`ai/cover_letter.py` → `analyze_gap`)
+- [x] Auto-generate tailored cover letter draft (`ai/cover_letter.py`)
+- [x] **Tool use** — Claude calls `search_jobs` against your DB (`ai/agent.py`)
+- [x] **Streaming** — cover letters stream token-by-token to the CLI
+- [x] **Prompt caching** — resume marked cacheable across calls (see note below)
+- [x] **Batch API** — score many listings asynchronously (`python cli.py batch-score`)
 
-- [ ] FastAPI endpoint serving job data as JSON
-- [ ] Angular frontend to browse, filter, and mark jobs as seen / applied / rejected
-
-> **You'll learn:** FastAPI as a Python backend (think Express, but with Python type hints), and how to wire an Angular app to a REST API you built yourself.
+> **Caching note:** Opus only caches prompts above a minimum size (a few thousand tokens). The resume is ~600 tokens, so the cache likely isn't triggering. Check `response.usage.cache_read_input_tokens` to confirm.
 
 ---
 
-## Project Structure
+### Phase 6 — Dashboard ✅ (MVP)
+- [x] FastAPI endpoint serving job data as JSON (`api/app.py`)
+- [x] Angular frontend to browse, filter, and mark jobs as seen / applied (`dashboard/`)
+
+---
+
+## Claude Models (updated 2026-12-02)
+
+Model IDs live in **one place**: `ai/common.py`.
+
+| Constant | Model | Used for | Thinking |
+|---|---|---|---|
+| `FAST_MODEL` | `claude-haiku-5-5` | Scoring, batch scoring, HTML extraction, digest | Turned off (simple, high-volume tasks) |
+| `SMART_MODEL` | `claude-opus-5-5` | Cover letters, gap analysis, search agent | Always on. Effort set explicitly; refusal fallbacks enabled |
+
+**What changed in the upgrade** (from Haiku 4.5 / Opus 5):
+- Current models can return a *thinking block before the text*, so `response.content[0].text` is unsafe. All code now uses `response_text()` from `ai/common.py`.
+- Thinking tokens count toward `max_tokens`, so the Opus calls were raised to 16,000.
+- The agent loop now stops safely on `max_tokens` / `refusal` instead of looping with an empty tool result.
+
+---
+
+## Project Structure (actual)
 
 ```
-job-search/
-├── .env                   # API keys — never commit this
+newJob/
+├── .env                   # API keys — never commit
 ├── pyproject.toml
-├── main.py                # entry point / scheduler
+├── main.py                # pipeline entry point + source config
+├── cli.py                 # ask / cover / gap / batch-score
+├── normalizer.py          # raw → standard schema
+├── filters.py             # score / keyword / location filtering
+├── digest.py              # Claude digest + email
+├── resume.txt             # your resume — never commit
 ├── db/
 │   ├── schema.sql
-│   └── database.py        # DB helper functions
-├── scrapers/
-│   ├── base.py            # abstract base scraper class
-│   ├── rss.py
-│   ├── usajobs.py
-│   ├── indeed.py
-│   └── linkedin.py
-├── normalizer.py          # raw → standard schema
-├── filters.py             # filtering logic
-├── digest.py              # email digest builder
+│   └── database.py
+├── scrappers/             # one module per source
+│   ├── arbeitnow.py  remotive.py  remoteok.py  usajobs.py  rss.py
+│   ├── greenhouse.py  lever.py
+│   └── indeed.py  linkedin.py      # Playwright
 ├── ai/
-│   ├── scorer.py          # Claude relevance scoring
-│   ├── extractor.py       # Claude HTML → schema
-│   └── cover_letter.py    # Claude cover letter + gap analysis
-├── cli.py                 # mark jobs, view stats
-└── tests/
-    ├── test_normalizer.py
-    ├── test_database.py
-    ├── test_rss.py
-    └── test_scorer.py
-```
-
----
-
-## Environment Variables (.env)
-
-```
-USAJOBS_API_KEY=
-USAJOBS_EMAIL=
-ANTHROPIC_API_KEY=
-MAILGUN_API_KEY=        # or use Gmail SMTP
-ALERT_EMAIL_TO=
-```
-
----
-
-## Key Libraries to Install
-
-```bash
-pip install requests beautifulsoup4 playwright pandas \
-            apscheduler python-dotenv anthropic lxml pytest
-playwright install chromium
+│   ├── common.py          # model IDs + shared helpers
+│   ├── scorer.py          # relevance scoring (single + batch)
+│   ├── extractor.py       # HTML → schema
+│   ├── cover_letter.py    # cover letter + gap analysis (streaming)
+│   └── agent.py           # tool-use search agent
+├── api/app.py             # FastAPI
+├── dashboard/             # Angular 17
+└── tests/                 # pytest — all external calls mocked
 ```
 
 ---
 
 ## Notes & Reminders
 
-- **Deduplication first** — the same job appears on 3-5 platforms. Hash on `(title + company + url)` to avoid noise.
-- **Rate limiting** — add `time.sleep(2-5)` between requests, especially on LinkedIn/Indeed.
-- **Respect robots.txt** — check before scraping any site directly.
-- **Start with RSS + USAJobs** — both are clean, free, and require no browser automation. Get the pipeline working end-to-end before adding complexity.
-- **Claude API integration** — use `claude-sonnet-4-6` for relevance scoring, extraction, and cover letter generation. Start simple (basic completions in Phase 2), then layer in streaming, tool use, and caching as you reach Phase 5.
-- **Test as you go** — each phase has a "Tests to write" list. Don't skip it; tests catch regressions when you add the next scraper.
+- **Deduplication first** — the same job appears on 3–5 platforms. Hash on `(title + company + url)` to avoid noise.
+- **Rate limiting** — keep delays between browser requests, especially on LinkedIn.
+- **Respect robots.txt and blocks** — if a site blocks automation (as Indeed does), drop it rather than working around it.
+- **Quality over quantity** — the free job boards are noisy. Targeted ATS feeds (Greenhouse/Lever) for companies you actually want will produce more ≥ 6 scores.
+- **Test as you go** — mocked tests prove your parsing logic, not that the real API accepts your request. After changing models or API params, also make one cheap live call.
 
 ---
 
-## Continuing in VS Code
-
-1. Open Claude Code in VS Code (`Ctrl+Shift+P` → "Claude")
-2. Drop this file into your project root
-3. Tell Claude: *"I have a job search automation plan in job_search_automation_plan.md — let's start with Phase 0"*
-4. Claude Code can read the file directly and begin mentoring you through Phase 0
-
----
-
-*Plan compiled: June 2026*
+*Plan compiled: June 2026 · Last updated: 2026-12-02*

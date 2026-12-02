@@ -1,6 +1,8 @@
 import anthropic
 from dotenv import load_dotenv
 
+from ai.common import FALLBACK_BETAS, FALLBACKS, SMART_MODEL
+
 load_dotenv()
 
 client = anthropic.Anthropic()
@@ -20,9 +22,14 @@ def generate_cover_letter(resume: str, job_title: str, company: str, job_descrip
     print(f"\n--- Cover Letter: {job_title} at {company} ---\n")
 
     full_text = ""
-    with client.messages.stream(
-        model="claude-opus-5",
-        max_tokens=1024,
+    # Opus 5.5 always thinks before answering, and thinking tokens count toward max_tokens —
+    # so this needs far more headroom than the ~400 words of the letter itself.
+    with client.beta.messages.stream(
+        model=SMART_MODEL,
+        max_tokens=16000,
+        output_config={"effort": "high"},  # Opus 5.5 defaults to "medium"; letters are worth the extra care
+        betas=FALLBACK_BETAS,
+        fallbacks=FALLBACKS,
         system=COVER_LETTER_SYSTEM,
         messages=[
             {
@@ -58,9 +65,12 @@ def analyze_gap(resume: str, job_title: str, job_description: str) -> str:
     print(f"\n--- Gap Analysis: {job_title} ---\n")
 
     full_text = ""
-    with client.messages.stream(
-        model="claude-opus-5",
-        max_tokens=512,
+    with client.beta.messages.stream(
+        model=SMART_MODEL,
+        max_tokens=16000,
+        output_config={"effort": "high"},
+        betas=FALLBACK_BETAS,
+        fallbacks=FALLBACKS,
         system=GAP_ANALYSIS_SYSTEM,
         messages=[
             {
